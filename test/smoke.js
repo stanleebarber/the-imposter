@@ -60,25 +60,25 @@ async function playOneRound(trio, last, hostName, idOf) {
   return { imposterId: res.imposterId, isFinalRound: res.isFinalRound, round: res.round, results: res.results, players: res.players };
 }
 
-// Verifies: no back-to-back repeat, and nobody repeats before every other
-// connected player has had at least one turn since their last time.
+// Verifies: no back-to-back repeat, and every consecutive block of N rounds
+// (N = connected player count) covers every player exactly once before
+// anybody repeats. (A stricter "since MY OWN last turn, everyone else must
+// have gone" rule is mathematically impossible to combine with any
+// randomness — it forces one fixed repeating order — so we don't assert it.)
 function assertFairRotation(sequence, allIds) {
-  const lastSeenAt = new Map();
   let backToBackOk = true;
-  let noSkipOk = true;
-  for (let i = 0; i < sequence.length; i++) {
-    const id = sequence[i];
-    if (i > 0 && sequence[i - 1] === id) backToBackOk = false;
-    if (lastSeenAt.has(id)) {
-      const since = sequence.slice(lastSeenAt.get(id) + 1, i);
-      const others = allIds.filter((x) => x !== id);
-      const allAppeared = others.every((o) => since.includes(o));
-      if (!allAppeared) noSkipOk = false;
-    }
-    lastSeenAt.set(id, i);
+  for (let i = 1; i < sequence.length; i++) {
+    if (sequence[i] === sequence[i - 1]) backToBackOk = false;
   }
   assert(backToBackOk, "the Imposter is never the same player two rounds in a row");
-  assert(noSkipOk, "nobody is picked as Imposter again until everyone else has had a turn");
+
+  const n = allIds.length;
+  let fullCoverageOk = true;
+  for (let start = 0; start + n <= sequence.length; start += n) {
+    const chunk = new Set(sequence.slice(start, start + n));
+    if (chunk.size !== n || !allIds.every((id) => chunk.has(id))) fullCoverageOk = false;
+  }
+  assert(fullCoverageOk, "every block of N rounds (N = player count) gives everyone exactly one turn as Imposter before anybody repeats");
 }
 
 async function main() {
