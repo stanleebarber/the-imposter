@@ -61,6 +61,19 @@ p { margin: 0; }
 }
 .tag { text-align: center; color: var(--muted); margin: -14px 0 24px; font-size: 14px; }
 
+.brand-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.exit-link {
+  flex: 0 0 auto;
+  background: transparent;
+  border: 1.5px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 7px 12px;
+  border-radius: 999px;
+}
+.exit-link:hover { color: var(--txt); border-color: var(--danger); }
+
 /* ---------- Cards ---------- */
 .card {
   background: linear-gradient(180deg, var(--card), var(--bg2));

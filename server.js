@@ -425,8 +425,24 @@ io.on("connection", (socket) => {
     broadcast(room);
   });
 
-  socket.on("leaveRoom", () => {
-    handleLeave(socket, true);
+  // Soft exit: step away mid-game without losing your spot, score, or history.
+  // Identical to a disconnect — the room keeps your seat and you can resume later.
+  socket.on("exitRoom", () => {
+    handleLeave(socket, false);
+  });
+
+  // Hard leave: forget this player entirely. Usually called right after an
+  // exitRoom (so the socket is no longer indexed) — accepts an explicit
+  // {code, playerId} fallback for that case, sourced from the client's
+  // localStorage rather than the (by then stale) socket index.
+  socket.on("leaveRoom", (payload) => {
+    if (socketIndex[socket.id]) {
+      handleLeave(socket, true);
+      return;
+    }
+    const code = clean(payload?.code, 4).toUpperCase();
+    const playerId = payload?.playerId;
+    if (code && playerId) handleLeave(socket, true, { code, playerId });
   });
 
   socket.on("disconnect", () => {
@@ -434,13 +450,19 @@ io.on("connection", (socket) => {
   });
 });
 
-function handleLeave(socket, permanent) {
-  const idx = socketIndex[socket.id];
-  delete socketIndex[socket.id];
-  if (!idx) return;
-  const room = rooms[idx.code];
+function handleLeave(socket, permanent, explicit) {
+  let code, playerId;
+  if (explicit) {
+    ({ code, playerId } = explicit);
+  } else {
+    const idx = socketIndex[socket.id];
+    delete socketIndex[socket.id];
+    if (!idx) return;
+    ({ code, playerId } = idx);
+  }
+  const room = rooms[code];
   if (!room) return;
-  const player = room.players[idx.playerId];
+  const player = room.players[playerId];
   if (!player) return;
 
   if (permanent || room.phase === "lobby") {

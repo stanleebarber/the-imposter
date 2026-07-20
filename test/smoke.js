@@ -271,6 +271,67 @@ async function main() {
     failures++;
   } finally {
     s2.close();
+  }
+
+  // ===========================================================================
+  // Scenario 3: exit room mid-game (soft), then rejoin, then leave for good
+  // ===========================================================================
+  const s3 = makeTrio("s3");
+  try {
+    const { trio: trio3, last: last3 } = s3;
+    const [G, H, I] = trio3;
+
+    const created3 = await emitCb(G.sock, "createRoom", { name: "Gia" });
+    await emitCb(H.sock, "joinRoom", { name: "Hank", code: created3.code });
+    await emitCb(I.sock, "joinRoom", { name: "Ivy", code: created3.code });
+    await wait(150);
+    const idOf3 = Object.fromEntries(trio3.map((t) => [t.name, last3.get(t.name).youId]));
+
+    G.sock.emit("startGame");
+    await wait(200);
+    assert(last3.get(H.name).phase === "answer", "round starts for everyone, including the soon-to-exit player");
+
+    // Hank exits mid-round without submitting an answer.
+    H.sock.emit("exitRoom");
+    await wait(200);
+    assert(last3.get(G.name).players.find((p) => p.name === "Hank").connected === false, "an exited player shows as disconnected to the rest of the room");
+    const staleHankState = last3.get(H.name);
+    assert(staleHankState.phase === "answer", "sanity: captured Hank's last state before he stops receiving updates");
+
+    // The other two finish the round without him — the game shouldn't wait on an exited player.
+    G.sock.emit("submitAnswer", { text: "Gia's answer" });
+    I.sock.emit("submitAnswer", { text: "Ivy's answer" });
+    await wait(250);
+    assert(last3.get(G.name).phase === "reveal", "reveal happens with just the 2 remaining connected players — an exited player doesn't block it");
+
+    G.sock.emit("startVote");
+    await wait(150);
+    G.sock.emit("castVote", { targetId: idOf3[I.name] });
+    I.sock.emit("castVote", { targetId: idOf3[G.name] });
+    await wait(250);
+    assert(last3.get(G.name).phase === "results", "voting also completes without the exited player");
+    assert(last3.get(H.name).phase === "answer", "the exited player received no further state updates while away (still shows his stale, pre-exit view)");
+
+    // Hank rejoins using his remembered code + player id (exactly what the client's "Rejoin" button does).
+    const resumeRes = await emitCb(H.sock, "resume", { code: created3.code, playerId: idOf3[H.name] });
+    assert(resumeRes.ok === true, "the exited player can resume with his saved code + player id");
+    await wait(150);
+    assert(last3.get(H.name).phase === "results", "after resuming, the player is caught back up to the room's current phase");
+    assert(last3.get(G.name).players.find((p) => p.name === "Hank").connected === true, "the rest of the room sees him as reconnected");
+
+    // Now test the permanent "leave for good" path — this normally fires right
+    // after an exitRoom, so the socket is already un-indexed server-side and
+    // the client must fall back to sending {code, playerId} explicitly.
+    H.sock.emit("exitRoom");
+    await wait(150);
+    H.sock.emit("leaveRoom", { code: created3.code, playerId: idOf3[H.name] });
+    await wait(200);
+    assert(!last3.get(G.name).players.some((p) => p.name === "Hank"), "leaving for good (via the explicit-payload fallback) fully removes the player from the roster");
+  } catch (err) {
+    console.error("  ✗ scenario 3 threw:", err);
+    failures++;
+  } finally {
+    s3.close();
     server.kill();
   }
 

@@ -7,6 +7,7 @@
   let state = null;          // latest server view
   let view = null;           // current mounted view key
   let answerDraft = "";      // preserved across re-renders
+  let exited = false;        // true after an intentional "Exit Room" click
 
   const LS = {
     get code() { return localStorage.getItem("imp.code"); },
@@ -58,7 +59,7 @@
 
   // ---------- socket wiring ----------
   socket.on("connect", () => {
-    if (!state && LS.code && LS.pid) {
+    if (!exited && !state && LS.code && LS.pid) {
       socket.emit("resume", { code: LS.code, playerId: LS.pid }, (res) => {
         if (!res?.ok) { LS.clear(); render(); }
       });
@@ -66,21 +67,52 @@
   });
   socket.on("state", (s) => { state = s; render(); });
   socket.on("toast", ({ msg, type }) => toast(msg, type));
-  socket.on("disconnect", () => toast("Disconnected — reconnecting…", "error"));
+  socket.on("disconnect", () => { if (!exited) toast("Disconnected — reconnecting…", "error"); });
 
-  function leave() {
-    socket.emit("leaveRoom");
-    LS.clear();
+  // Soft exit: keeps your seat, score, and history server-side (identical to
+  // a disconnect) — just stop rendering the game until asked to rejoin.
+  function exitRoom() {
+    socket.emit("exitRoom");
+    exited = true;
     state = null;
     view = null;
     answerDraft = "";
     render();
   }
 
+  function rejoinRoom() {
+    if (!LS.code || !LS.pid) { exited = false; render(); return; }
+    socket.emit("resume", { code: LS.code, playerId: LS.pid }, (res) => {
+      if (!res?.ok) {
+        toast("Couldn't rejoin automatically — ask the host for the room code and join fresh.", "error");
+        LS.clear();
+      }
+      exited = false;
+      render(); // if resume succeeded, the "state" event will already have re-rendered too
+    });
+  }
+
+  function forgetForGood() {
+    socket.emit("leaveRoom", { code: LS.code, playerId: LS.pid });
+    LS.clear();
+    exited = false;
+    state = null;
+    view = null;
+    render();
+  }
+
+  // The Exit button lives inside roomHeader(), which many different mount()
+  // templates splice in — delegate from the stable #app container so it
+  // keeps working no matter which template is currently mounted.
+  app.addEventListener("click", (e) => {
+    if (e.target.closest("#exitRoomBtn")) exitRoom();
+  });
+
   // =====================================================================
   //  RENDER
   // =====================================================================
   function render() {
+    if (exited) return showExited();
     if (!state) return showHome();
     switch (state.phase) {
       case "lobby": return showLobby();
@@ -175,9 +207,28 @@
   }
 
   function roomHeader(subtitle) {
-    return `<div class="brand" style="margin-bottom:${subtitle ? "2px" : "14px"}">
-      <span class="logo">🕵️</span><span class="title">The Imposter</span>
+    return `<div class="brand-row" style="margin-bottom:${subtitle ? "2px" : "14px"}">
+      <div class="brand" style="margin:0"><span class="logo">🕵️</span><span class="title">The Imposter</span></div>
+      <button id="exitRoomBtn" class="exit-link" title="Exit room">🚪 Exit</button>
     </div>${subtitle ? `<p class="tag" style="margin-bottom:20px">${esc(subtitle)}</p>` : ""}`;
+  }
+
+  // ---------- EXITED ----------
+  function showExited() {
+    if (mount("exited", `
+      <div class="brand"><span class="logo">🕵️</span><span class="title">The Imposter</span></div>
+      <div class="card center">
+        <h2>You've left the room 👋</h2>
+        <p class="sub">${LS.code ? `Your spot in room <b>${esc(LS.code)}</b> is saved.` : "Your spot is saved."} Hop back in whenever you're ready — the game carries on without you until then.</p>
+        <div class="spacer"></div>
+        <button id="rejoinBtn" class="btn-primary btn-full btn-lg">Rejoin room 🔁</button>
+        <div class="spacer"></div>
+        <button id="forgetBtn" class="btn-ghost btn-full">Leave for good</button>
+      </div>
+    `)) {
+      on("#rejoinBtn", "click", rejoinRoom);
+      on("#forgetBtn", "click", forgetForGood);
+    }
   }
 
   // ---------- LOBBY ----------
@@ -235,19 +286,11 @@
           ${enough ? "Start game 🎬" : `Waiting for ${state.minPlayers}+ players…`}
         </button>
         <div class="spacer"></div>
-        <div class="row">
-          <button id="resetScores" class="btn-ghost">Reset scores</button>
-          <button id="leaveBtn" class="btn-ghost">Leave</button>
-        </div>`;
+        <button id="resetScores" class="btn-ghost btn-full">Reset scores</button>`;
       on("#startBtn", "click", () => socket.emit("startGame"));
       on("#resetScores", "click", () => { socket.emit("resetScores"); toast("Scores reset.", "success"); });
-      on("#leaveBtn", "click", leave);
     } else {
-      ctrls.innerHTML = `
-        <div class="waiting">Waiting for the host to start <span class="dots"><i></i><i></i><i></i></span></div>
-        <div class="spacer"></div>
-        <button id="leaveBtn" class="btn-ghost btn-full">Leave room</button>`;
-      on("#leaveBtn", "click", leave);
+      ctrls.innerHTML = `<div class="waiting">Waiting for the host to start <span class="dots"><i></i><i></i><i></i></span></div>`;
     }
     $("#lobbyNote").textContent = enough
       ? "Everybody in? Let the host press start."
